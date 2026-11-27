@@ -7,7 +7,7 @@ metadata:
 spec:
   workservice: gh
   workflow: core-system-developer-loop
-  mode: cli                        # core_agent 默认 cli（gh CLI 本机调用）；sybran/k8s 部署实例同名对象声明 mode: http
+  mode: cli                        # core_agent 默认 cli（gh CLI 本机调用）；部署侧 k8s 部署实例同名对象声明 mode: http
   trustLevel: external             # github=外部系统——workflow 级 trustGate 先判内容再放行
   provider: gh            # 账号走 Provider（token 引用式取值 env:GH_TOKEN，零明文）
   ops: [issue-list, issue-get, issue-create, issue-comment, issue-label, issue-close, check-runs, release-create, release-list, workflow-dispatch]
@@ -16,7 +16,7 @@ spec:
     mode: cli
     tokenEnv: GH_TOKEN
 ---
-# ConnectorOps connectops-gh-http —— sybran/k8s 侧 http 通道实例（同一 op 语义，不同传输）
+# ConnectorOps connectops-gh-http —— 部署侧 k8s 侧 http 通道实例（同一 op 语义，不同传输）
 apiVersion: core/v1
 kind: ConnectorOps
 metadata:
@@ -24,8 +24,8 @@ metadata:
   scope: global
 spec:
   workservice: gh
-  workflow: sybran-agent-release
-  mode: http                       # sybran/k8s 默认 http（GitHub REST + token）
+  workflow: agent-release
+  mode: http                       # 部署侧 k8s 默认 http（GitHub REST + token）
   trustLevel: external
   provider: gh
   ops: [issue-list, issue-get, issue-create, issue-comment, issue-label, issue-close, check-runs, release-create, release-list, workflow-dispatch]

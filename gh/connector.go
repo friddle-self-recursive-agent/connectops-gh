@@ -7,13 +7,13 @@
 // Ops 双通道（connector.md 规则 11，2026-11-27 用户裁决）：同一 op 语义、同一实现，两个
 // 传输通道——
 //   - cli  模式：本机 `gh api` 命令行（core_agent 默认）；
-//   - http 模式：GitHub REST api.github.com + token（sybran/k8s 部署默认）。
+//   - http 模式：GitHub REST api.github.com + token（部署侧 k8s 部署默认）。
 // 通道由 ConnectorOps/Provider 的 config.mode 声明决定，切通道零代码改动。
 //
 // op 集：issue-list / issue-get / issue-create / issue-comment / issue-label / issue-close /
 // check-runs / release-create / release-list / workflow-dispatch / probe。
-// gh-issue-triage 与 sybran-agent-release 两条 workflow（core_design workflow.md §9c）即经本
-// 连接器执行；sybran-agent 运行报错默认走 issue-create 提 github issue。
+// gh-issue-triage 与 agent-release 两条 workflow（core_design workflow.md §9c）即经本
+// 连接器执行；业务 agent 运行报错默认走 issue-create 提 github issue。
 //
 // secret 口径（provider.md 规则 2/6）：token 一律引用式取值（env:GH_TOKEN 等），声明面永不
 // 落明文；构建须可在无凭证下安全完成，真实取值推迟到 Invoke/Probe。
@@ -43,7 +43,7 @@ const defaultBaseURL = "https://api.github.com"
 
 // Config 连接配置（来自 ConnectorOps spec.config / Provider config；全部声明值，零明文）。
 type Config struct {
-	Mode     string `json:"mode"`     // cli | http（缺省 cli——core_agent 默认；sybran/k8s 部署显式 http）
+	Mode     string `json:"mode"`     // cli | http（缺省 cli——core_agent 默认；部署侧 k8s 部署显式 http）
 	Owner    string `json:"owner"`    // 缺省 org（params 可逐调用覆盖）
 	TokenEnv string `json:"tokenEnv"` // http 模式 token 环境变量名（缺省 GH_TOKEN——引用式取值）
 	BaseURL  string `json:"baseUrl"`  // http 模式入口（缺省 https://api.github.com）
@@ -205,7 +205,7 @@ func (c *Connector) doCLI(ctx context.Context, r ghRequest) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// doHTTP http 通道：GitHub REST + bearer token（sybran/k8s 默认；token 引用式取值 env）。
+// doHTTP http 通道：GitHub REST + bearer token（部署侧 k8s 默认；token 引用式取值 env）。
 func (c *Connector) doHTTP(ctx context.Context, r ghRequest) ([]byte, error) {
 	token := os.Getenv(c.cfg.TokenEnv)
 	if token == "" {

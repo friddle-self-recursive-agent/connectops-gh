@@ -4,8 +4,8 @@ GitHub 工具调用域 ConnectorOps（R-ENG-3 小概念仓）——**定义与�
 
 ## 定位
 
-- 服务对象：`gh-issue-triage`（定时整理 GitHub Issue → agent 判断 → 文档更新 → 发版 → github release）与 `sybran-agent-release`（代码编译后滚动更新 sybran agent）两条 workflow（core_design workflow.md §9c）。
-- sybran-agent 运行报错默认走本连接器 `issue-create` 提 github issue，经 `GhIssueEvent` 回流 triage 工作流。
+- 服务对象：`gh-issue-triage`（定时整理 GitHub Issue → agent 判断 → 文档更新 → 发版 → github release）与 `agent-release`（代码编译后滚动更新 业务侧 agent）两条 workflow（core_design workflow.md §9c）。
+- 业务 agent 运行报错默认走本连接器 `issue-create` 提 github issue，经 `GhIssueEvent` 回流 triage 工作流。
 
 ## Ops 双通道（connector.md 规则 11）
 
@@ -13,8 +13,8 @@ GitHub 工具调用域 ConnectorOps（R-ENG-3 小概念仓）——**定义与�
 
 | mode | 传输 | 默认部署 |
 |---|---|---|
-| `cli` | 本机 `gh api` 命令行 | core_agent（CT116） |
-| `http` | GitHub REST api.github.com + bearer token | sybran / k8s |
+| `cli` | 本机 `gh api` 命令行 | core_agent（部署机） |
+| `http` | GitHub REST api.github.com + bearer token | 部署侧 k8s |
 
 ## 目录
 
