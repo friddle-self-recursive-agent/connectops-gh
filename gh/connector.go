@@ -1,0 +1,303 @@
+// Package gh —— connectops-gh：GitHub 工具调用域 OpsConnector（R-ENG-3 小概念仓，2026-11-27）。
+//
+// 定义与代码同仓（connector.md 规则 12）：objects/ 目录=WorkService/ConnectorOps/Provider
+// 声明 YAML；本包=实现代码。依赖方向恒为本仓 → core_system_workservice 契约层（connectors
+// 五方法接口），反向禁止。
+//
+// Ops 双通道（connector.md 规则 11，2026-11-27 用户裁决）：同一 op 语义、同一实现，两个
+// 传输通道——
+//   - cli  模式：本机 `gh api` 命令行（core_agent 默认）；
+//   - http 模式：GitHub REST api.github.com + token（sybran/k8s 部署默认）。
+// 通道由 ConnectorOps/Provider 的 config.mode 声明决定，切通道零代码改动。
+//
+// op 集：issue-list / issue-get / issue-create / issue-comment / issue-label / issue-close /
+// check-runs / release-create / release-list / workflow-dispatch / probe。
+// gh-issue-triage 与 sybran-agent-release 两条 workflow（core_design workflow.md §9c）即经本
+// 连接器执行；sybran-agent 运行报错默认走 issue-create 提 github issue。
+//
+// secret 口径（provider.md 规则 2/6）：token 一律引用式取值（env:GH_TOKEN 等），声明面永不
+// 落明文；构建须可在无凭证下安全完成，真实取值推迟到 Invoke/Probe。
+package gh
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+)
+
+// TypeName 注册名（=ConnectorOps 对象名 connectops-gh）。
+const TypeName = "connectops-gh"
+
+// Version 实现版本（协议演进只加不改）。
+const Version = "0.1.0"
+
+// 默认 GitHub REST 入口（http 模式；可被 config.baseUrl 覆盖——GHE 部署同构）。
+const defaultBaseURL = "https://api.github.com"
+
+// Config 连接配置（来自 ConnectorOps spec.config / Provider config；全部声明值，零明文）。
+type Config struct {
+	Mode     string `json:"mode"`     // cli | http（缺省 cli——core_agent 默认；sybran/k8s 部署显式 http）
+	Owner    string `json:"owner"`    // 缺省 org（params 可逐调用覆盖）
+	TokenEnv string `json:"tokenEnv"` // http 模式 token 环境变量名（缺省 GH_TOKEN——引用式取值）
+	BaseURL  string `json:"baseUrl"`  // http 模式入口（缺省 https://api.github.com）
+	Timeout  int    `json:"timeout"`  // 秒（缺省 30）
+}
+
+// Connector OpsConnector 实现（一个实例=一份通道绑定）。
+type Connector struct {
+	cfg Config
+	hc  *http.Client
+}
+
+// New 构建（无凭证安全：token 只在 Invoke/Probe 时从 env 解析）。
+func New(cfg Config) *Connector {
+	if cfg.Mode == "" {
+		cfg.Mode = "cli" // core_agent 默认 cli（用户 2026-11-27 裁决）
+	}
+	if cfg.TokenEnv == "" {
+		cfg.TokenEnv = "GH_TOKEN"
+	}
+	if cfg.BaseURL == "" {
+		cfg.BaseURL = defaultBaseURL
+	}
+	timeout := time.Duration(cfg.Timeout) * time.Second
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	return &Connector{cfg: cfg, hc: &http.Client{Timeout: timeout}}
+}
+
+// Type 契约实现（connectors.OpsConnector）。
+func (c *Connector) Type() string { return TypeName }
+
+// Version 契约实现。
+func (c *Connector) Version() string { return Version }
+
+// Ops op 集（⊆ WorkService gh.tools 声明——objects/workservice-gh.yaml 同源）。
+func (c *Connector) Ops() []string {
+	return []string{
+		"issue-list", "issue-get", "issue-create", "issue-comment", "issue-label", "issue-close",
+		"check-runs", "release-create", "release-list", "workflow-dispatch",
+	}
+}
+
+// ghRequest 一次 GitHub API 调用的通道无关描述（两 transport 共用同一请求语义——双通道零耦合）。
+type ghRequest struct {
+	method string
+	path   string // /repos/{owner}/{repo}/... 形态
+	body   any    // nil=无请求体
+}
+
+// ghParams op params 声明形态（JSON；owner/repo 必带，其余按 op 可选）。
+type ghParams struct {
+	Owner    string          `json:"owner"`
+	Repo     string          `json:"repo"`
+	Number   int             `json:"number"`
+	State    string          `json:"state"`
+	Title    string          `json:"title"`
+	Body     string          `json:"body"`
+	Labels   []string        `json:"labels"`
+	Tag      string          `json:"tag"`
+	Workflow string          `json:"workflow"`
+	Ref      string          `json:"ref"`
+	Inputs   map[string]any  `json:"inputs"`
+	Filter   json.RawMessage `json:"filter"` // issue-list 透传 search qualifier（如 label:needs-triage）
+}
+
+// Invoke 执行一次 op（调用即效果）。通道分派：cfg.Mode=http 走 REST；其余走 gh CLI。
+func (c *Connector) Invoke(ctx context.Context, op string, params []byte) ([]byte, error) {
+	if !hasOp(c.Ops(), op) {
+		return nil, fmt.Errorf("op %s 不在 %s 声明集", op, TypeName)
+	}
+	var p ghParams
+	if len(params) > 0 {
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, fmt.Errorf("params 不可解析: %w", err)
+		}
+	}
+	if p.Owner == "" {
+		p.Owner = c.cfg.Owner
+	}
+	req, err := c.route(op, p)
+	if err != nil {
+		return nil, err
+	}
+	if c.cfg.Mode == "http" {
+		return c.doHTTP(ctx, req)
+	}
+	return c.doCLI(ctx, req)
+}
+
+// route op → 通道无关 GitHub API 请求（op 语义单点；两通道同源零漂移；owner 缺省在本单点应用）。
+func (c *Connector) route(op string, p ghParams) (ghRequest, error) {
+	if p.Owner == "" {
+		p.Owner = c.cfg.Owner
+	}
+	if p.Owner == "" || p.Repo == "" {
+		return ghRequest{}, fmt.Errorf("op %s 缺 owner/repo（params 或 config.owner 至少一处声明）", op)
+	}
+	base := "/repos/" + p.Owner + "/" + p.Repo
+	switch op {
+	case "issue-list":
+		return ghRequest{method: "GET", path: base + "/issues?state=" + queryState(p.State)}, nil
+	case "issue-get":
+		return ghRequest{method: "GET", path: base + "/issues/" + itoa(p.Number)}, nil
+	case "issue-create":
+		return ghRequest{method: "POST", path: base + "/issues",
+			body: map[string]any{"title": p.Title, "body": p.Body, "labels": p.Labels}}, nil
+	case "issue-comment":
+		return ghRequest{method: "POST", path: base + "/issues/" + itoa(p.Number) + "/comments",
+			body: map[string]any{"body": p.Body}}, nil
+	case "issue-label":
+		return ghRequest{method: "POST", path: base + "/issues/" + itoa(p.Number) + "/labels",
+			body: map[string]any{"labels": p.Labels}}, nil
+	case "issue-close":
+		return ghRequest{method: "PATCH", path: base + "/issues/" + itoa(p.Number),
+			body: map[string]any{"state": "closed"}}, nil
+	case "check-runs":
+		sha := p.Ref
+		if sha == "" {
+			sha = "HEAD"
+		}
+		return ghRequest{method: "GET", path: base + "/commits/" + sha + "/check-runs"}, nil
+	case "release-create":
+		return ghRequest{method: "POST", path: base + "/releases",
+			body: map[string]any{"tag_name": p.Tag, "name": p.Title, "body": p.Body}}, nil
+	case "release-list":
+		return ghRequest{method: "GET", path: base + "/releases"}, nil
+	case "workflow-dispatch":
+		ref := p.Ref
+		if ref == "" {
+			ref = "main"
+		}
+		return ghRequest{method: "POST", path: base + "/actions/workflows/" + p.Workflow + "/dispatches",
+			body: map[string]any{"ref": ref, "inputs": p.Inputs}}, nil
+	}
+	return ghRequest{}, fmt.Errorf("op %s 未路由（实现面缺口可见——不即兴）", op)
+}
+
+// doCLI cli 通道：本机 `gh api` 子进程（core_agent 默认；token 走 gh 自身登录态）。
+func (c *Connector) doCLI(ctx context.Context, r ghRequest) ([]byte, error) {
+	args := []string{"api", r.method, r.path}
+	if r.body != nil {
+		args = append(args, "--input", "-")
+	}
+	cmd := exec.CommandContext(ctx, "gh", args...)
+	if r.body != nil {
+		b, err := json.Marshal(r.body)
+		if err != nil {
+			return nil, err
+		}
+		cmd.Stdin = bytes.NewReader(b)
+	}
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("gh api %s %s: %w（%s）", r.method, r.path, err, strings.TrimSpace(errOut.String()))
+	}
+	return out.Bytes(), nil
+}
+
+// doHTTP http 通道：GitHub REST + bearer token（sybran/k8s 默认；token 引用式取值 env）。
+func (c *Connector) doHTTP(ctx context.Context, r ghRequest) ([]byte, error) {
+	token := os.Getenv(c.cfg.TokenEnv)
+	if token == "" {
+		return nil, fmt.Errorf("http 模式缺 token（env %s 未设——引用式取值，声明面零明文）", c.cfg.TokenEnv)
+	}
+	url := strings.TrimRight(c.cfg.BaseURL, "/") + r.path
+	var body io.Reader
+	if r.body != nil {
+		b, err := json.Marshal(r.body)
+		if err != nil {
+			return nil, err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, r.method, url, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	if r.body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	out, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 300 {
+		return out, fmt.Errorf("github REST %s %s: HTTP %d（%s）", r.method, r.path, resp.StatusCode, strings.TrimSpace(string(out)))
+	}
+	return out, nil
+}
+
+// Probe 通道可达性探测（不发送任何用户内容）：cli=gh auth status；http=GET /user。
+func (c *Connector) Probe(ctx context.Context) error {
+	if c.cfg.Mode == "http" {
+		out, err := c.doHTTP(ctx, ghRequest{method: "GET", path: "/user"})
+		if err != nil {
+			return err
+		}
+		if len(out) == 0 {
+			return fmt.Errorf("github /user 空响应")
+		}
+		return nil
+	}
+	cmd := exec.CommandContext(ctx, "gh", "auth", "status")
+	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
+	return cmd.Run()
+}
+
+// hasOp op 集内判定（调用侧防御）。
+func hasOp(ops []string, op string) bool {
+	for _, o := range ops {
+		if o == op {
+			return true
+		}
+	}
+	return false
+}
+
+// itoa int→string（零 strconv 依赖口味，保持 import 面最小）。
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	var b [20]byte
+	i := len(b)
+	for n > 0 {
+		i--
+		b[i] = byte('0' + n%10)
+		n /= 10
+	}
+	if neg {
+		i--
+		b[i] = '-'
+	}
+	return string(b[i:])
+}
+
+// queryState issue-list state 词形归一（缺省 open）。
+func queryState(s string) string {
+	if s == "" {
+		return "open"
+	}
+	return s
+}

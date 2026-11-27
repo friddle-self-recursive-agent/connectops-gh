@@ -1,0 +1,7 @@
+module github.com/friddle-self-recursive-agent/connectops-gh
+
+go 1.26
+
+require github.com/friddle-self-recursive-agent/core_system_workservice v0.0.0
+
+replace github.com/friddle-self-recursive-agent/core_system_workservice => ../core_system_workservice

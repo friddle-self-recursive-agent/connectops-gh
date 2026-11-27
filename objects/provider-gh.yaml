@@ -1,0 +1,19 @@
+# Provider gh —— GitHub 账号包（运行时真实值与声明分离：token 只存 env/secret 引用，零明文入库）
+apiVersion: core/v1
+kind: Provider
+metadata:
+  name: provider/gh
+  scope: global
+spec:
+  kind: generic
+  trustLevel: external
+  auth:
+    scheme: bearer
+    secret:
+      source: "env:GH_TOKEN"        # 引用式取值（provider.md 规则 2/6）——真实 token 只存部署侧 env/secret 库
+      rotation: manual
+  config:
+    api: github
+    baseUrl: https://api.github.com
+    org: friddle-self-recursive-agent
+  connector: ""

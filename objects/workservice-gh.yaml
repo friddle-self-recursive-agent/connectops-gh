@@ -1,0 +1,43 @@
+# WorkService gh —— GitHub 六面体管理描述（定义与实现代码同仓：connectops-gh，connector.md 规则 12）
+apiVersion: core/v1
+kind: WorkService
+metadata:
+  name: gh
+  scope: global
+  labels: {category: developer}
+spec:
+  connector:
+    types: [scm, ci, issue, release]
+    mode: both                      # Ops 双通道（connector.md 规则 11）：cli=gh CLI（core_agent 默认）；http=GitHub REST（sybran/k8s 默认）
+    impl: {kind: source, ref: ref/connectops-gh-repo}
+    download: "github://friddle-self-recursive-agent/connectops-gh"
+    scheme: {ops: [issue-list, issue-get, issue-create, issue-comment, issue-label, issue-close, check-runs, release-create, release-list, workflow-dispatch], params: {owner, repo, number, title, body, labels, tag, workflow, ref, inputs}}
+    usage: "gh-issue-triage / sybran-agent-release 两条 workflow 的 GitHub 通道（workflow.md §9c）；build/release 走 gh"
+    llmPrompt: "你可用 gh 工具整理 issue、查询 CI、发 release、触发构建。Issue 事件经 GhIssueEvent 进入 gh-issue-triage 工作流。"
+    nameResolution: "无前缀=默认org friddle-self-recursive-agent | 带前缀=github.com/<org>/<name>"
+  observation:
+    metrics:
+      - {name: open_issues, query: "issue-list state:open | count", thresholds: [{op: gt, limit: 50}]}
+    logs: {ref: ref/gh-audit-log}
+  data:
+    entities:
+      - {name: issue, store: ref/gh-repo, access: via-connector}
+      - {name: release, store: ref/gh-repo, access: via-connector}
+  flows:
+    - {name: issue-triage-flow, stages: [fetch, judge, fix, verify, release, comment]}
+    - {name: release-flow, stages: [build, verify, rollout, release]}
+  runtime:
+    probes: [{httpGet: https://api.github.com/rate_limit, period: 5m}]
+  tools:
+    - {op: issue-list, params: {repo, state}, idempotent: true, rollback: {policy: never, type: code, description: "只读列出 issue，无需回滚"}}
+    - {op: issue-get, params: {repo, number}, idempotent: true, rollback: {policy: never, type: code, description: "只读读取 issue，无需回滚"}}
+    - {op: issue-create, params: {repo, title, body, labels}, idempotent: false, rollback: {policy: ask, type: agent, description: "误开 issue 由 Agent 判断后 issue-close 关闭并说明"}}
+    - {op: issue-comment, params: {repo, number, body}, idempotent: false, rollback: {policy: never, type: irreversible, description: "评论外发不可撤回（undo:none）——调用前受 trustGate/审批闸门约束"}}
+    - {op: issue-label, params: {repo, number, labels}, idempotent: true, rollback: {policy: optional, type: code, inverseOp: issue-label, description: "标签可再次调用覆盖回写"}}
+    - {op: issue-close, params: {repo, number}, idempotent: true, rollback: {policy: ask, type: agent, description: "误关可重开；Agent 按现场判断是否需要重开并说明"}}
+    - {op: check-runs, params: {repo, ref}, idempotent: true, rollback: {policy: never, type: code, description: "只读查询 CI 状态，无需回滚"}}
+    - {op: release-create, params: {repo, tag, title, body}, idempotent: false, rollback: {policy: ask, type: agent, docRef: "docs/release-rollback.md", description: "发布错误由 Agent 评估后删 tag/发修正版；不自动回滚"}}
+    - {op: release-list, params: {repo}, idempotent: true, rollback: {policy: never, type: code, description: "只读列出 release，无需回滚"}}
+    - {op: workflow-dispatch, params: {repo, workflow, ref, inputs}, idempotent: false, rollback: {policy: never, type: irreversible, description: "触发 CI 构建不可撤回——重复触发由 brakes 冷却门约束"}}
+status:
+  conditions: [Reachable]
