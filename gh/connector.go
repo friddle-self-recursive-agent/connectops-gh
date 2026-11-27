@@ -12,7 +12,7 @@
 //
 // op 集：issue-list / issue-get / issue-create / issue-comment / issue-label / issue-close /
 // check-runs / release-create / release-list / workflow-dispatch / probe。
-// gh-issue-triage 与 agent-release 两条 workflow（core_design workflow.md §9c）即经本
+// gh-issue-trigger 与 agent-release 两条 workflow（core_design workflow.md §9c）即经本
 // 连接器执行；业务 agent 运行报错默认走 issue-create 提 github issue。
 //
 // secret 口径（provider.md 规则 2/6）：token 一律引用式取值（env:GH_TOKEN 等），声明面永不

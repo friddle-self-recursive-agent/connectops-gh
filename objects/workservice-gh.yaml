@@ -12,8 +12,8 @@ spec:
     impl: {kind: source, ref: ref/connectops-gh-repo}
     download: "github://friddle-self-recursive-agent/connectops-gh"
     scheme: {ops: [issue-list, issue-get, issue-create, issue-comment, issue-label, issue-close, check-runs, release-create, release-list, workflow-dispatch], params: {owner, repo, number, title, body, labels, tag, workflow, ref, inputs}}
-    usage: "gh-issue-triage / agent-release 两条 workflow 的 GitHub 通道（workflow.md §9c）；build/release 走 gh"
-    llmPrompt: "你可用 gh 工具整理 issue、查询 CI、发 release、触发构建。Issue 事件经 GhIssueEvent 进入 gh-issue-triage 工作流。"
+    usage: "gh-issue-trigger / agent-release 两条 workflow 的 GitHub 通道（workflow.md §9c）；build/release 走 gh"
+    llmPrompt: "你可用 gh 工具整理 issue、查询 CI、发 release、触发构建。Issue 事件经 GhIssueEvent 进入 gh-issue-trigger 工作流。"
     nameResolution: "无前缀=默认org friddle-self-recursive-agent | 带前缀=github.com/<org>/<name>"
   observation:
     metrics:
