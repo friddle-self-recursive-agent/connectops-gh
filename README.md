@@ -16,10 +16,24 @@ GitHub 工具调用域 ConnectorOps（R-ENG-3 小概念仓）——**定义与�
 | `cli` | 本机 `gh api` 命令行 | core_agent（部署机） |
 | `http` | GitHub REST api.github.com + bearer token | 部署侧 k8s |
 
+## watch 桥（GhIssueEvent 自产）
+
+`cmd/gh-watch`（构建产物 `bin/gh-watch`）轮询 org 仓 Issue，经 `issue-list` 读取外部变化，
+对新开/重开且带 `needs-triage` 的 Issue 自产 `GhIssueEvent`（dedupKey=`gh-issue:<repo>:<num>`
+=scheme 声明形态），经 cored 注入面 `POST /v1/events` 进总线（类型注册闸门/去重/派发/归档零旁路）。
+状态文件保证同 Issue 只产一次；`--once` 单拍验收、`--loop` 常驻。引擎零 gh 硬编码——
+cored 只按 scheme.dispatch 路由，不认识 gh 语义（解释器原则）。
+
+```
+GH_TOKEN=<token> gh-watch --repos core_system_workservice \
+  --cored http://127.0.0.1:45671 --state-file ./seen.json --once
+```
+
 ## 目录
 
 ```
 gh/            实现（go 包，实现 core_system_workservice/connectors.OpsConnector 五方法契约）
+cmd/gh-watch/  watch 桥（GhIssueEvent 自产）
 objects/       定义（WorkService/ConnectorOps/Provider 声明 YAML——apply 落 docsRoot 生效）
 ```
 
