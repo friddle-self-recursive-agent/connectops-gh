@@ -116,7 +116,8 @@ func NewCoredPublisher(addr string, client *http.Client) Publisher {
 func (p *coredPublisher) Publish(ctx context.Context, ev PublishResult) error {
 	body, err := json.Marshal(map[string]any{
 		"type": ev.Type, "involved": ev.Involved, "level": ev.Level,
-		"dedupKey": ev.DedupKey, "subject": "connectops-gh-watch",
+		"dedupKey": ev.DedupKey,
+		"subject":  map[string]any{"user": "connectops-gh-watch", "roles": []string{"role/global/admin"}},
 	})
 	if err != nil {
 		return err

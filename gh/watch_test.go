@@ -74,7 +74,11 @@ func TestCoredPublisherFace(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if body["type"] != EventType || body["dedupKey"] != "gh-issue:r:1" || body["subject"] != "connectops-gh-watch" {
+	if body["type"] != EventType || body["dedupKey"] != "gh-issue:r:1" {
 		t.Fatalf("载荷错: %+v", body)
+	}
+	subj, _ := body["subject"].(map[string]any)
+	if subj == nil || subj["user"] != "connectops-gh-watch" {
+		t.Fatalf("subject 形态错: %+v", body["subject"])
 	}
 }
