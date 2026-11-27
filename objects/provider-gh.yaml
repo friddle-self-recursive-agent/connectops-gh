@@ -2,7 +2,7 @@
 apiVersion: core/v1
 kind: Provider
 metadata:
-  name: provider/gh
+  name: gh
   scope: global
 spec:
   kind: generic
