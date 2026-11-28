@@ -122,10 +122,12 @@ func (c *Connector) Type() string { return TypeName }
 func (c *Connector) Version() string { return Version }
 
 // Ops op 集（⊆ WorkService gh.tools 声明——objects/workservice-gh.yaml 同源）。
+// repo-push（2026-11-28）：git 域 op——批量修复分支交叉汇总并入基线+push（repopush.go，
+// Invoke 前置分派不经 API 双通道）。
 func (c *Connector) Ops() []string {
 	return []string{
 		"issue-list", "issue-get", "issue-create", "issue-comment", "issue-label", "issue-close",
-		"check-runs", "release-create", "release-list", "workflow-dispatch",
+		"check-runs", "release-create", "release-list", "workflow-dispatch", "repo-push",
 	}
 }
 
@@ -152,10 +154,14 @@ type ghParams struct {
 	Filter   json.RawMessage `json:"filter"` // issue-list 透传 search qualifier（如 label:needs-triage）
 }
 
-// Invoke 执行一次 op（调用即效果）。通道分派：cfg.Mode=http 走 REST；其余走 gh CLI。
+// Invoke 执行一次 op（调用即效果）。通道分派：repo-push=git 域（本机检出执行——repopush.go）；
+// 其余 cfg.Mode=http 走 REST、缺省走 gh CLI。
 func (c *Connector) Invoke(ctx context.Context, op string, params []byte) ([]byte, error) {
 	if !hasOp(c.Ops(), op) {
 		return nil, fmt.Errorf("op %s 不在 %s 声明集", op, TypeName)
+	}
+	if op == "repo-push" {
+		return repoPush(ctx, params) // git 域前置分派（API 双通道不适用——params.dir 本机检出）
 	}
 	var p ghParams
 	if len(params) > 0 {
