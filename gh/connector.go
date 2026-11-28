@@ -77,15 +77,13 @@ func New(cfg Config) *Connector {
 	if cfg.BaseURL == "" {
 		cfg.BaseURL = defaultBaseURL
 	}
-	timeout := time.Duration(cfg.Timeout) * time.Second
-	if timeout <= 0 {
-		timeout = 30 * time.Second
-	}
-	return &Connector{cfg: cfg, hc: &http.Client{Timeout: timeout}}
+	normalize(&cfg)
+	return &Connector{cfg: cfg, hc: &http.Client{Timeout: time.Duration(cfg.Timeout) * time.Second}}
 }
 
 // ApplyConfig registry 可配置契约（ConnectorOps spec.config 声明值注入——mode/owner/tokenEnv/
 // baseUrl/timeout；零明文：token 只留 env 键名）。并发安全（mu 护 cfg/hc 原子换装）。
+// 缺省填平与 New 同一单点（normalize）——声明缺席不产生零值字段（如 baseUrl 空=请求不可发）。
 func (c *Connector) ApplyConfig(raw []byte) error {
 	var cfg Config
 	if len(raw) > 0 {
@@ -93,15 +91,28 @@ func (c *Connector) ApplyConfig(raw []byte) error {
 			return fmt.Errorf("connectops-gh: config 不可解析: %w", err)
 		}
 	}
-	timeout := time.Duration(cfg.Timeout) * time.Second
-	if timeout <= 0 {
-		timeout = 30 * time.Second
-	}
+	normalize(&cfg)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.cfg = cfg
-	c.hc = &http.Client{Timeout: timeout}
+	c.hc = &http.Client{Timeout: time.Duration(cfg.Timeout) * time.Second}
 	return nil
+}
+
+// normalize Config 缺省填平（New/ApplyConfig 共用单点——零值字段不外泄）。
+func normalize(cfg *Config) {
+	if cfg.Mode == "" {
+		cfg.Mode = "cli" // core_agent 默认 cli（用户 2026-11-27 裁决）
+	}
+	if cfg.TokenEnv == "" {
+		cfg.TokenEnv = "GH_TOKEN"
+	}
+	if cfg.BaseURL == "" {
+		cfg.BaseURL = defaultBaseURL
+	}
+	if cfg.Timeout <= 0 {
+		cfg.Timeout = 30
+	}
 }
 
 // Type 契约实现（connectors.OpsConnector）。
