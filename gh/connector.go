@@ -29,7 +29,10 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/friddle-self-recursive-agent/core_system_workservice/connectors"
 )
 
 // TypeName 注册名（=ConnectorOps 对象名 connectops-gh）。
@@ -50,11 +53,17 @@ type Config struct {
 	Timeout  int    `json:"timeout"`  // 秒（缺省 30）
 }
 
-// Connector OpsConnector 实现（一个实例=一份通道绑定）。
+// Connector OpsConnector 实现（一个实例=一份通道绑定）。mu 护 cfg/hc（ApplyConfig 与
+// Invoke 并发——装配层声明注入与 op 执行同进程共存）。
 type Connector struct {
+	mu  sync.Mutex
 	cfg Config
 	hc  *http.Client
 }
+
+// init 契约层自注册（codeaudit 同款——缺省实例=cli 模式零配置可用；部署侧声明值经
+// ApplyConfig 注入：装配层 ConnectorOps spec.config 现读 → registry 可配置契约）。
+func init() { connectors.RegisterOpsConnector(New(Config{})) }
 
 // New 构建（无凭证安全：token 只在 Invoke/Probe 时从 env 解析）。
 func New(cfg Config) *Connector {
@@ -72,6 +81,26 @@ func New(cfg Config) *Connector {
 		timeout = 30 * time.Second
 	}
 	return &Connector{cfg: cfg, hc: &http.Client{Timeout: timeout}}
+}
+
+// ApplyConfig registry 可配置契约（ConnectorOps spec.config 声明值注入——mode/owner/tokenEnv/
+// baseUrl/timeout；零明文：token 只留 env 键名）。并发安全（mu 护 cfg/hc 原子换装）。
+func (c *Connector) ApplyConfig(raw []byte) error {
+	var cfg Config
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			return fmt.Errorf("connectops-gh: config 不可解析: %w", err)
+		}
+	}
+	timeout := time.Duration(cfg.Timeout) * time.Second
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cfg = cfg
+	c.hc = &http.Client{Timeout: timeout}
+	return nil
 }
 
 // Type 契约实现（connectors.OpsConnector）。
@@ -122,24 +151,33 @@ func (c *Connector) Invoke(ctx context.Context, op string, params []byte) ([]byt
 			return nil, fmt.Errorf("params 不可解析: %w", err)
 		}
 	}
+	c.mu.Lock()
+	mode := c.cfg.Mode
+	hc := c.hc
+	c.mu.Unlock()
 	if p.Owner == "" {
-		p.Owner = c.cfg.Owner
+		p.Owner = c.cfgOwnerLocked()
 	}
 	req, err := c.route(op, p)
 	if err != nil {
 		return nil, err
 	}
-	if c.cfg.Mode == "http" {
-		return c.doHTTP(ctx, req)
+	if mode == "http" {
+		return c.doHTTP(ctx, req, hc)
 	}
 	return c.doCLI(ctx, req)
 }
 
-// route op → 通道无关 GitHub API 请求（op 语义单点；两通道同源零漂移；owner 缺省在本单点应用）。
+// cfgOwnerLocked owner 读取（调用方持 mu 或构造期——Invoke 内经 mu 快照面取值）。
+func (c *Connector) cfgOwnerLocked() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.cfg.Owner
+}
+
+// route op → 通道无关 GitHub API 请求（op 语义单点；两通道同源零漂移；owner 缺省已在
+// Invoke 内经 cfgOwnerLocked 快照应用——本函数纯 p 派生零 cfg 读）。
 func (c *Connector) route(op string, p ghParams) (ghRequest, error) {
-	if p.Owner == "" {
-		p.Owner = c.cfg.Owner
-	}
 	if p.Owner == "" || p.Repo == "" {
 		return ghRequest{}, fmt.Errorf("op %s 缺 owner/repo（params 或 config.owner 至少一处声明）", op)
 	}
@@ -206,12 +244,16 @@ func (c *Connector) doCLI(ctx context.Context, r ghRequest) ([]byte, error) {
 }
 
 // doHTTP http 通道：GitHub REST + bearer token（部署侧 k8s 默认；token 引用式取值 env）。
-func (c *Connector) doHTTP(ctx context.Context, r ghRequest) ([]byte, error) {
-	token := os.Getenv(c.cfg.TokenEnv)
+func (c *Connector) doHTTP(ctx context.Context, r ghRequest, hc *http.Client) ([]byte, error) {
+	c.mu.Lock()
+	tokenEnv := c.cfg.TokenEnv
+	baseURL := c.cfg.BaseURL
+	c.mu.Unlock()
+	token := os.Getenv(tokenEnv)
 	if token == "" {
-		return nil, fmt.Errorf("http 模式缺 token（env %s 未设——引用式取值，声明面零明文）", c.cfg.TokenEnv)
+		return nil, fmt.Errorf("http 模式缺 token（env %s 未设——引用式取值，声明面零明文）", tokenEnv)
 	}
-	url := strings.TrimRight(c.cfg.BaseURL, "/") + r.path
+	url := strings.TrimRight(baseURL, "/") + r.path
 	var body io.Reader
 	if r.body != nil {
 		b, err := json.Marshal(r.body)
@@ -229,7 +271,7 @@ func (c *Connector) doHTTP(ctx context.Context, r ghRequest) ([]byte, error) {
 	if r.body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := c.hc.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -246,7 +288,10 @@ func (c *Connector) doHTTP(ctx context.Context, r ghRequest) ([]byte, error) {
 
 // Probe 通道可达性探测（不发送任何用户内容）：cli=gh auth status；http=GET /user。
 func (c *Connector) Probe(ctx context.Context) error {
-	if c.cfg.Mode == "http" {
+	c.mu.Lock()
+	mode := c.cfg.Mode
+	c.mu.Unlock()
+	if mode == "http" {
 		out, err := c.doHTTP(ctx, ghRequest{method: "GET", path: "/user"})
 		if err != nil {
 			return err
