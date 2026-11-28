@@ -8,6 +8,7 @@
 // 传输通道——
 //   - cli  模式：本机 `gh api` 命令行（core_agent 默认）；
 //   - http 模式：GitHub REST api.github.com + token（部署侧 k8s 部署默认）。
+//
 // 通道由 ConnectorOps/Provider 的 config.mode 声明决定，切通道零代码改动。
 //
 // op 集：issue-list / issue-get / issue-create / issue-comment / issue-label / issue-close /
@@ -290,9 +291,10 @@ func (c *Connector) doHTTP(ctx context.Context, r ghRequest, hc *http.Client) ([
 func (c *Connector) Probe(ctx context.Context) error {
 	c.mu.Lock()
 	mode := c.cfg.Mode
+	hc := c.hc
 	c.mu.Unlock()
 	if mode == "http" {
-		out, err := c.doHTTP(ctx, ghRequest{method: "GET", path: "/user"})
+		out, err := c.doHTTP(ctx, ghRequest{method: "GET", path: "/user"}, hc)
 		if err != nil {
 			return err
 		}
