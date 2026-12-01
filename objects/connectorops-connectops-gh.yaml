@@ -6,11 +6,12 @@ metadata:
   scope: global
 spec:
   workservice: gh
+  implements: [Interface/builtin/connector/gh-issue]   # issue #213：gh-issue/v1 实现（ops 面 ⊇ interface.ops——issue-display 展示投影在册）
   workflow: core-system-developer-loop
   mode: cli                        # core_agent 默认 cli（gh CLI 本机调用）；部署侧 k8s 部署实例同名对象声明 mode: http
   trustLevel: external             # github=外部系统——workflow 级 trustGate 先判内容再放行
   provider: gh            # 账号走 Provider（token 引用式取值 env:GH_TOKEN，零明文）
-  ops: [issue-list, issue-get, issue-create, issue-comment, issue-label, issue-close, check-runs, release-create, release-list, workflow-dispatch]
+  ops: [issue-list, issue-get, issue-create, issue-comment, issue-label, issue-close, issue-display, check-runs, release-create, release-list, workflow-dispatch]
   config:
     owner: friddle-self-recursive-agent
     mode: cli
@@ -24,11 +25,12 @@ metadata:
   scope: global
 spec:
   workservice: gh
+  implements: [Interface/builtin/connector/gh-issue]   # issue #213：同契约同实现（http 通道实例）
   workflow: agent-release
   mode: http                       # 部署侧 k8s 默认 http（GitHub REST + token）
   trustLevel: external
   provider: gh
-  ops: [issue-list, issue-get, issue-create, issue-comment, issue-label, issue-close, check-runs, release-create, release-list, workflow-dispatch]
+  ops: [issue-list, issue-get, issue-create, issue-comment, issue-label, issue-close, issue-display, check-runs, release-create, release-list, workflow-dispatch]
   config:
     owner: friddle-self-recursive-agent
     mode: http
