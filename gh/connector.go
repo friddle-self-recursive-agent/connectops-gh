@@ -29,6 +29,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -147,9 +148,14 @@ func (c *Connector) Version() string { return Version }
 // Ops op 集（⊆ WorkService gh.tools 声明——objects/workservice-gh.yaml 同源）。
 // repo-push（2026-11-28）：git 域 op——批量修复分支交叉汇总并入基线+push（repopush.go，
 // Invoke 前置分派不经 API 双通道）。
+// issue-display（issue #213）：gh-issue 接口展示投影 op——Interface gh-issue/v1
+// （core_design systems/builtin/connector/interfaces/gh-issue.yaml）四 op 覆盖闭包的最后一块：
+// 本 ConnectorOps 经 objects/connectorops-connectops-gh.yaml spec.implements 标注实现该接口，
+// ops 面 ⊇ interface.ops（R1 可多不可少）；展示面消费 issue-display 规范化词形，零直连 gh 私有字段。
 func (c *Connector) Ops() []string {
 	return []string{
 		"issue-list", "issue-get", "issue-create", "issue-comment", "issue-label", "issue-close",
+		"issue-display",
 		"check-runs", "release-create", "release-list", "workflow-dispatch", "repo-push",
 	}
 }
@@ -175,6 +181,7 @@ type ghParams struct {
 	Ref      string          `json:"ref"`
 	Inputs   map[string]any  `json:"inputs"`
 	Filter   json.RawMessage `json:"filter"` // issue-list 透传 search qualifier（如 label:needs-triage）
+	Limit    int             `json:"limit"`  // issue-display 列表态页长（缺省 20，上限 100——gh-issue 契约词形）
 }
 
 // Invoke 执行一次 op（调用即效果）。通道分派：repo-push=git 域（本机检出执行——repopush.go）；
@@ -203,10 +210,86 @@ func (c *Connector) Invoke(ctx context.Context, op string, params []byte) ([]byt
 	if err != nil {
 		return nil, err
 	}
+	var raw []byte
 	if mode == "http" {
-		return c.doHTTP(ctx, req, hc)
+		raw, err = c.doHTTP(ctx, req, hc)
+	} else {
+		raw, err = c.doCLI(ctx, req)
 	}
-	return c.doCLI(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if op == "issue-display" {
+		return issueDisplay(raw) // 展示投影出口单点（双通道同词形——契约回执零漂移）
+	}
+	return raw, nil
+}
+
+// ghDisplay 接口规范化展示词形（concepts/ops-interface.md §4 / gh-issue-protocol.md：
+// {number,title,state,body,url,labels[],author,updatedAt}——消费面只认本词形，
+// 换仓后端（GitLab 等）实现同接口同词形，展示面零改）。
+type ghDisplay struct {
+	Number    int      `json:"number"`
+	Title     string   `json:"title"`
+	State     string   `json:"state"`
+	Body      string   `json:"body"`
+	URL       string   `json:"url"`
+	Labels    []string `json:"labels"`
+	Author    string   `json:"author"`
+	UpdatedAt string   `json:"updatedAt"`
+}
+
+// issueDisplay gh 原始回执 → gh-issue 接口展示投影（单条对象或数组两态；数组按
+// updatedAt 降序——协议文档词形；缺字段诚实缺席零值，不编造）。
+func issueDisplay(raw []byte) ([]byte, error) {
+	trim := bytes.TrimSpace(raw)
+	if len(trim) > 0 && trim[0] == '[' {
+		var src []struct {
+			Number    int    `json:"number"`
+			Title     string `json:"title"`
+			State     string `json:"state"`
+			Body      string `json:"body"`
+			HTMLURL   string `json:"html_url"`
+			Labels    []struct{ Name string `json:"name"` } `json:"labels"`
+			User      struct{ Login string `json:"login"` }   `json:"user"`
+			UpdatedAt string `json:"updated_at"`
+		}
+		if err := json.Unmarshal(trim, &src); err != nil {
+			return nil, fmt.Errorf("issue-display 回执不可解析: %w", err)
+		}
+		out := make([]ghDisplay, 0, len(src))
+		for _, it := range src {
+			out = append(out, projectDisplay(it.Number, it.Title, it.State, it.Body, it.HTMLURL, it.Labels, it.User.Login, it.UpdatedAt))
+		}
+		sort.SliceStable(out, func(i, j int) bool { return out[i].UpdatedAt > out[j].UpdatedAt })
+		return json.Marshal(out)
+	}
+	var src struct {
+		Number    int    `json:"number"`
+		Title     string `json:"title"`
+		State     string `json:"state"`
+		Body      string `json:"body"`
+		HTMLURL   string `json:"html_url"`
+		Labels    []struct{ Name string `json:"name"` } `json:"labels"`
+		User      struct{ Login string `json:"login"` }   `json:"user"`
+		UpdatedAt string `json:"updated_at"`
+	}
+	if err := json.Unmarshal(trim, &src); err != nil {
+		return nil, fmt.Errorf("issue-display 回执不可解析: %w", err)
+	}
+	return json.Marshal(projectDisplay(src.Number, src.Title, src.State, src.Body, src.HTMLURL, src.Labels, src.User.Login, src.UpdatedAt))
+}
+
+// projectDisplay 单条投影（labels→名字数组、author=user.login——规范化词形映射单点）。
+func projectDisplay(number int, title, state, body, htmlURL string, labels []struct{ Name string `json:"name"` }, author, updatedAt string) ghDisplay {
+	d := ghDisplay{Number: number, Title: title, State: state, Body: body, URL: htmlURL, Author: author, UpdatedAt: updatedAt}
+	if d.Labels == nil {
+		d.Labels = []string{}
+	}
+	for _, l := range labels {
+		d.Labels = append(d.Labels, l.Name)
+	}
+	return d
 }
 
 // cfgOwnerLocked owner 读取（调用方持 mu 或构造期——Invoke 内经 mu 快照面取值）。
@@ -228,6 +311,20 @@ func (c *Connector) route(op string, p ghParams) (ghRequest, error) {
 		return ghRequest{method: "GET", path: base + "/issues?state=" + queryState(p.State)}, nil
 	case "issue-get":
 		return ghRequest{method: "GET", path: base + "/issues/" + itoa(p.Number)}, nil
+	case "issue-display":
+		// 展示投影：number 在场=单条（同 issue-get 取数），缺席=列表（state=all 全态、
+		// per_page=limit 缺省 20 上限 100）——投影规范化在 Invoke 出口 issueDisplay 单点。
+		if p.Number > 0 {
+			return ghRequest{method: "GET", path: base + "/issues/" + itoa(p.Number)}, nil
+		}
+		limit := p.Limit
+		if limit <= 0 {
+			limit = 20
+		}
+		if limit > 100 {
+			limit = 100
+		}
+		return ghRequest{method: "GET", path: base + "/issues?state=all&per_page=" + itoa(limit)}, nil
 	case "issue-create":
 		return ghRequest{method: "POST", path: base + "/issues",
 			body: map[string]any{"title": p.Title, "body": p.Body, "labels": p.Labels}}, nil
