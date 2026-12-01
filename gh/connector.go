@@ -42,6 +42,13 @@ const TypeName = "connectops-gh"
 // Version 实现版本（协议演进只加不改）。
 const Version = "0.1.0"
 
+// 超时纪律（issue #205：cored 进程内连拍超时——拍间隔误配小于 client 超时=拍间隔失效，
+// 连拍堆积成超时假象）：缺省 30s；显式低于 5s 一律抬到 5s（0/负=缺省，不允许零超时挂死）。
+const (
+	defaultTimeout = 30
+	minTimeout     = 5
+)
+
 // 默认 GitHub REST 入口（http 模式；可被 config.baseUrl 覆盖——GHE 部署同构）。
 const defaultBaseURL = "https://api.github.com"
 
@@ -111,7 +118,23 @@ func normalize(cfg *Config) {
 		cfg.BaseURL = defaultBaseURL
 	}
 	if cfg.Timeout <= 0 {
-		cfg.Timeout = 30
+		cfg.Timeout = defaultTimeout
+	}
+	if cfg.Timeout < minTimeout {
+		cfg.Timeout = minTimeout // 拍间隔与 client 超时失配防线（issue #205）
+	}
+}
+
+// ConfigSnapshot 声明面只读快照（ghwatch 进程内诊断 #205：cored 进程 env 即连接器 env——
+// mode/timeout 词形经注册表直接自证，诊断零跨进程探查；返回副本，调用方改动不回写 cfg）。
+func (c *Connector) ConfigSnapshot() map[string]any {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return map[string]any{
+		"mode":    c.cfg.Mode,
+		"timeout": c.cfg.Timeout,
+		"owner":   c.cfg.Owner,
+		"baseUrl": c.cfg.BaseURL,
 	}
 }
 
@@ -240,7 +263,13 @@ func (c *Connector) route(op string, p ghParams) (ghRequest, error) {
 }
 
 // doCLI cli 通道：本机 `gh api` 子进程（core_agent 默认；token 走 gh 自身登录态）。
+// gh CLI 缺席=显式失败（issue #205：131 主机无 gh—— LookPath 失败即刻回通道词错误，
+// 不落到 exec 环节再以含混的 exec.ErrNotFound 冒充其它故障；声明面 mode=cli 但二进制缺席
+// 属装配缺口，文案指回 mode=http 或安装 gh，不猜不降级）。
 func (c *Connector) doCLI(ctx context.Context, r ghRequest) ([]byte, error) {
+	if _, err := exec.LookPath("gh"); err != nil {
+		return nil, fmt.Errorf("cli 通道 gh CLI 缺席（PATH 内无可执行 gh——mode=cli 声明与主机能力失配；改 ConnectorOps config.mode=http 或安装 gh CLI）: %w", err)
+	}
 	args := []string{"api", r.method, r.path}
 	if r.body != nil {
 		args = append(args, "--input", "-")
@@ -291,7 +320,7 @@ func (c *Connector) doHTTP(ctx context.Context, r ghRequest, hc *http.Client) ([
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("github REST %s %s: %w（timeout=%s，超时核对：拍间隔须大于 client 超时——issue #205）", r.method, r.path, err, hc.Timeout)
 	}
 	defer resp.Body.Close()
 	out, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
@@ -319,6 +348,9 @@ func (c *Connector) Probe(ctx context.Context) error {
 			return fmt.Errorf("github /user 空响应")
 		}
 		return nil
+	}
+	if _, err := exec.LookPath("gh"); err != nil {
+		return fmt.Errorf("cli 通道 gh CLI 缺席（PATH 内无可执行 gh）: %w", err)
 	}
 	cmd := exec.CommandContext(ctx, "gh", "auth", "status")
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
