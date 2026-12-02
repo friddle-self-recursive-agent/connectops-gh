@@ -245,13 +245,17 @@ func issueDisplay(raw []byte) ([]byte, error) {
 	trim := bytes.TrimSpace(raw)
 	if len(trim) > 0 && trim[0] == '[' {
 		var src []struct {
-			Number    int    `json:"number"`
-			Title     string `json:"title"`
-			State     string `json:"state"`
-			Body      string `json:"body"`
-			HTMLURL   string `json:"html_url"`
-			Labels    []struct{ Name string `json:"name"` } `json:"labels"`
-			User      struct{ Login string `json:"login"` }   `json:"user"`
+			Number  int    `json:"number"`
+			Title   string `json:"title"`
+			State   string `json:"state"`
+			Body    string `json:"body"`
+			HTMLURL string `json:"html_url"`
+			Labels  []struct {
+				Name string `json:"name"`
+			} `json:"labels"`
+			User struct {
+				Login string `json:"login"`
+			} `json:"user"`
 			UpdatedAt string `json:"updated_at"`
 		}
 		if err := json.Unmarshal(trim, &src); err != nil {
@@ -265,13 +269,17 @@ func issueDisplay(raw []byte) ([]byte, error) {
 		return json.Marshal(out)
 	}
 	var src struct {
-		Number    int    `json:"number"`
-		Title     string `json:"title"`
-		State     string `json:"state"`
-		Body      string `json:"body"`
-		HTMLURL   string `json:"html_url"`
-		Labels    []struct{ Name string `json:"name"` } `json:"labels"`
-		User      struct{ Login string `json:"login"` }   `json:"user"`
+		Number  int    `json:"number"`
+		Title   string `json:"title"`
+		State   string `json:"state"`
+		Body    string `json:"body"`
+		HTMLURL string `json:"html_url"`
+		Labels  []struct {
+			Name string `json:"name"`
+		} `json:"labels"`
+		User struct {
+			Login string `json:"login"`
+		} `json:"user"`
 		UpdatedAt string `json:"updated_at"`
 	}
 	if err := json.Unmarshal(trim, &src); err != nil {
@@ -281,7 +289,9 @@ func issueDisplay(raw []byte) ([]byte, error) {
 }
 
 // projectDisplay 单条投影（labels→名字数组、author=user.login——规范化词形映射单点）。
-func projectDisplay(number int, title, state, body, htmlURL string, labels []struct{ Name string `json:"name"` }, author, updatedAt string) ghDisplay {
+func projectDisplay(number int, title, state, body, htmlURL string, labels []struct {
+	Name string `json:"name"`
+}, author, updatedAt string) ghDisplay {
 	d := ghDisplay{Number: number, Title: title, State: state, Body: body, URL: htmlURL, Author: author, UpdatedAt: updatedAt}
 	if d.Labels == nil {
 		d.Labels = []string{}
@@ -353,8 +363,14 @@ func (c *Connector) route(op string, p ghParams) (ghRequest, error) {
 		if ref == "" {
 			ref = "main"
 		}
+		// 2026-12-02 实证：GitHub 对 "inputs": null 直接 422（Invalid request —
+		// For 'properties/inputs', nil is not an object）。无 inputs 时**不发该键**。
+		body := map[string]any{"ref": ref}
+		if p.Inputs != nil {
+			body["inputs"] = p.Inputs
+		}
 		return ghRequest{method: "POST", path: base + "/actions/workflows/" + p.Workflow + "/dispatches",
-			body: map[string]any{"ref": ref, "inputs": p.Inputs}}, nil
+			body: body}, nil
 	}
 	return ghRequest{}, fmt.Errorf("op %s 未路由（实现面缺口可见——不即兴）", op)
 }
