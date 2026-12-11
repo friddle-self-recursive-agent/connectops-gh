@@ -33,6 +33,8 @@ GH_TOKEN=<token> gh-watch --repos core_system_workservice \
 
 ```
 gh/            实现（go 包，实现 core_system_workservice/connectors.OpsConnector 五方法契约）
+ghcred/        凭据面（secretRef → secrets-db 解析 + OpsWrapper REST 直连/owner 推导——#445 自主仓 internal/ghcred 迁入）
+ghwatch/       内置 watch 事件源（EventSink 注入面——总线/注册表闸门由引擎装配层适配，零引擎 import；#445 自主仓 internal/ghwatch 迁入）
 cmd/gh-watch/  watch 桥（GhIssueEvent 自产）
 objects/       定义（WorkService/ConnectorOps/Provider 声明 YAML——apply 落 docsRoot 生效）
 ```
